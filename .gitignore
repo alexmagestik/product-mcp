@@ -1,0 +1,22 @@
+# Секреты и окружение
+.env
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# База данных (создаётся автоматически)
+mcp_server/products.db
+mcp_server/products.db-wal
+mcp_server/products.db-shm
+
+# ОС и редакторы
+.DS_Store
+.idea/
+.vscode/

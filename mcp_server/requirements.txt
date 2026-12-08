@@ -1,0 +1,13 @@
+# Зависимости MCP-сервера product-mcp.
+#
+# SQLite3 входит в стандартную библиотеку Python (модуль sqlite3),
+# отдельный пакет устанавливать не нужно.
+#
+# Flask/FastAPI и python-multipart серверу не требуются: официальный MCP SDK
+# для Streamable HTTP уже работает на Starlette + Uvicorn.
+# Пакет "mcp-spec" не существует — официальный SDK называется "mcp".
+
+mcp>=2.3.0,<3.0.0
+uvicorn>=0.30.0
+pydantic>=2.7.0
+python-dotenv>=1.0.1

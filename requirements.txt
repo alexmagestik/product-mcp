@@ -1,0 +1,6 @@
+# Удобный агрегированный файл зависимостей всего проекта.
+# Можно установить всё одной командой:
+#   pip install -r requirements.txt
+
+-r mcp_server/requirements.txt
+-r telegram_bot/requirements.txt

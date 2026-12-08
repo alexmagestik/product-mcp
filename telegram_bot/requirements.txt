@@ -1,0 +1,6 @@
+# Зависимости Telegram-бота product-mcp.
+
+openai>=1.40.0
+python-telegram-bot>=21.6
+mcp>=2.3.0,<3.0.0
+python-dotenv>=1.0.1
