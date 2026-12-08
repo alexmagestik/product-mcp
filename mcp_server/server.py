@@ -26,6 +26,7 @@ from starlette.requests import Request  # noqa: E402
 from starlette.responses import JSONResponse  # noqa: E402
 
 import tools as product_tools  # noqa: E402
+import api_tools  # noqa: E402
 from db import DB_PATH, get_connection, init_db  # noqa: E402
 
 logger = logging.getLogger("product-mcp")
@@ -46,32 +47,48 @@ if not MCP_PATH.startswith("/"):
     MCP_PATH = "/" + MCP_PATH
 
 SERVER_NAME = "product-mcp"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.1.0"
+
+TOOL_NAMES = [
+    "list_products",
+    "find_product",
+    "add_product",
+    "calculate",
+    "get_crypto_price",
+    "search_games",
+    "translate_text",
+]
 
 INSTRUCTIONS = """\
-Ты подключён к каталогу товаров магазина «Product MCP».
+Ты подключён к каталогу товаров магазина «Product MCP» и открытым внешним API.
 
-Доступные инструменты:
+Инструменты каталога:
 - list_products — весь каталог товаров;
 - find_product — поиск товара по части названия;
 - add_product — добавление товара (название, категория, цена);
 - calculate — безопасный калькулятор выражений.
 
-Правила: не выдумывай товары, всегда получай данные через инструменты.
-Для добавления товара нужны название, категория и цена — уточняй недостающее.
-Цены указывай в рублях.
+Внешние открытые API:
+- get_crypto_price — курсы криптовалют (CoinGecko, без ключа);
+- search_games — поиск игр (RAWG, бесплатный ключ; иначе CheapShark);
+- translate_text — перевод (LibreTranslate или MyMemory).
+
+Правила: не выдумывай товары, курсы, игры и переводы — всегда получай данные
+через инструменты. Для добавления товара нужны название, категория и цена —
+уточняй недостающее. Цены товаров указывай в рублях, курсы — в валюте запроса.
 """
 
 mcp = MCPServer(
     name=SERVER_NAME,
-    title="Product MCP — каталог товаров",
-    description="MCP-сервер с каталогом из 100 товаров в SQLite и безопасным калькулятором.",
+    title="Product MCP — каталог товаров и открытые API",
+    description="MCP-сервер: каталог из 100 товаров в SQLite, калькулятор, курсы криптовалют, игры и переводы.",
     instructions=INSTRUCTIONS,
     version=SERVER_VERSION,
 )
 
 # Регистрируем инструменты: MCP SDK сам строит для них JSON Schema.
 product_tools.register_tools(mcp)
+api_tools.register_tools(mcp)
 
 
 @mcp.custom_route("/health", methods=["GET"])
@@ -89,6 +106,7 @@ async def health_check(request: Request) -> JSONResponse:
                 "endpoint": MCP_PATH,
                 "database": str(DB_PATH),
                 "products": products_count,
+                "tools": TOOL_NAMES,
             }
         )
     except Exception as exc:  # pragma: no cover - диагностика на живой системе
@@ -103,10 +121,10 @@ async def index(request: Request) -> JSONResponse:
         {
             "service": SERVER_NAME,
             "version": SERVER_VERSION,
-            "description": "MCP-сервер каталога товаров (SQLite + безопасный калькулятор).",
+            "description": "MCP-сервер каталога товаров и открытых API (SQLite, CoinGecko, RAWG, LibreTranslate).",
             "mcp_endpoint": MCP_PATH,
             "health": "/health",
-            "tools": ["list_products", "find_product", "add_product", "calculate"],
+            "tools": TOOL_NAMES,
         }
     )
 
@@ -125,7 +143,7 @@ def main() -> None:
     print(f"  Health check : http://{HOST}:{PORT}/health")
     print(f"  База данных  : {DB_PATH}")
     print(f"  Товаров в БД : {products_count}")
-    print("  Инструменты  : list_products, find_product, add_product, calculate")
+    print("  Инструменты  : " + ", ".join(TOOL_NAMES))
     print("=" * 68)
     print("  Остановка: Ctrl+C")
     print()

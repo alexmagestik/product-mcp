@@ -37,6 +37,12 @@ telegram_bot/bot.py ──► OpenAI gpt-4o-mini (tools)
 - **Добавление товара** с валидацией названия, категории и цены.
 - **Безопасный калькулятор** на `ast` — без `eval`/`exec`, с белым списком операций
   и защитой от деления на ноль и огромных степеней.
+- **Курсы криптовалют** — CoinGecko без API-ключа: цена, изменение за 24 часа,
+  поддержка RUB/USD/EUR и русских названий монет.
+- **Поиск игр** — RAWG API (бесплатный ключ) с автоматическим fallback на
+  открытый CheapShark без ключа.
+- **Перевод текста** — LibreTranslate (свой инстанс) с fallback на открытый
+  MyMemory; автоопределение языка.
 - **Диалог с LLM** — бот сам выбирает инструмент, уточняет недостающие данные,
   помнит контекст последних сообщений и умеет очищать историю командой `/reset`.
 - **MCP JSON Schema** — схемы инструментов генерируются официальным MCP SDK
@@ -60,6 +66,7 @@ product-mcp/
 │   ├── server.py             # запуск MCP-сервера (Streamable HTTP)
 │   ├── db.py                 # SQLite: схема, подключение, 100 тестовых товаров
 │   ├── tools.py              # list_products / find_product / add_product / calculate
+│   ├── api_tools.py          # курсы криптовалют, игры, перевод (внешние API)
 │   ├── products.db           # создаётся автоматически при первом запуске
 │   └── requirements.txt
 │
@@ -144,13 +151,13 @@ python server.py
 
 ```
 ====================================================================
-  product-mcp v1.0.0
+  product-mcp v1.1.0
 ====================================================================
   MCP endpoint : http://127.0.0.1:8000/mcp
   Health check : http://127.0.0.1:8000/health
   База данных  : /.../mcp_server/products.db
   Товаров в БД : 100
-  Инструменты  : list_products, find_product, add_product, calculate
+  Инструменты  : list_products, find_product, add_product, calculate, get_crypto_price, search_games, translate_text
 ====================================================================
   Остановка: Ctrl+C
 ```
@@ -205,6 +212,12 @@ python telegram_bot/bot.py
 | `MAX_HISTORY_MESSAGES` | нет | `12` | сколько сообщений диалога помнить |
 | `MAX_TOOL_ROUNDS` | нет | `5` | максимум раундов LLM ↔ инструмент |
 | `MAX_TOOL_RESULT_CHARS` | нет | `20000` | лимит результата инструмента для LLM |
+| `RAWG_API_KEY` | нет | — | бесплатный ключ RAWG ([rawg.io/apidocs](https://rawg.io/apidocs)); без него игры ищутся через CheapShark |
+| `RAWG_API_URL` | нет | `https://api.rawg.io/api` | переопределение адреса RAWG |
+| `LIBRETRANSLATE_URL` | нет | — | URL своего LibreTranslate, например `http://127.0.0.1:5000` |
+| `LIBRETRANSLATE_API_KEY` | нет | — | ключ LibreTranslate, если инстанс его требует |
+| `MYMEMORY_EMAIL` | нет | — | email для повышенной бесплатной квоты MyMemory |
+| `COINGECKO_API_URL` | нет | `https://api.coingecko.com/api/v3` | переопределение адреса CoinGecko |
 
 Если изменить `MCP_PORT` или `MCP_PATH`, поменяйте и `MCP_SERVER_URL`,
 иначе бот не найдёт сервер.
@@ -219,6 +232,9 @@ python telegram_bot/bot.py
 | `find_product` | `name: string` | массив товаров, в названии которых есть подстрока |
 | `add_product` | `name: string`, `category: string`, `price: number` | созданный товар с `id` |
 | `calculate` | `expression: string` | `{expression, result}` |
+| `get_crypto_price` | `coins: string[]`, `currency?: string` | курсы, изменение за 24 часа, время обновления |
+| `search_games` | `query: string`, `limit?: number` | игры: название, дата, рейтинг, жанры, платформы, ссылка |
+| `translate_text` | `text: string`, `target_language: string`, `source_language?: string` | перевод + исходный язык |
 
 JSON Schema для каждого инструмента строится MCP SDK из аннотаций типов,
 описаний `pydantic.Field` и docstring — вручную ничего описывать не нужно.
@@ -254,6 +270,93 @@ print(asyncio.run(mcp_client.list_tools()))
 PY
 ```
 
+### Внешние открытые API
+
+Все три инструмента возвращают структурированный JSON, работают с таймаутами
+и не роняют сервер при недоступности внешнего сервиса.
+
+| Инструмент | Основной API | Ключ | Резервный вариант |
+|---|---|---|---|
+| `get_crypto_price` | CoinGecko | не нужен | — |
+| `search_games` | RAWG | бесплатный `RAWG_API_KEY` | CheapShark (без ключа) |
+| `translate_text` | LibreTranslate | зависит от инстанса | MyMemory (без ключа) |
+
+#### Курсы криптовалют — CoinGecko
+
+- Endpoint: `GET https://api.coingecko.com/api/v3/coins/markets`.
+- API-ключ **не требуется**.
+- Поддерживаются id (`bitcoin`), тикеры (`btc`, `eth`) и русские названия
+  (`биткоин`, `эфир`, `тон`, `солана`).
+- Неизвестные монеты автоматически ищутся через `/search`.
+- Валюты: `usd`, `rub`, `eur`, `gbp` и другие; можно писать «руб», «доллар», «евро».
+- Ограничения: до 10 монет за запрос и публичный rate limit CoinGecko
+  (при HTTP 429 нужно повторить позже).
+
+```python
+await mcp_client.call_tool("get_crypto_price", {
+    "coins": ["btc", "eth"], "currency": "rub",
+})
+```
+
+#### Игры — RAWG + CheapShark
+
+RAWG — бесплатный, но требует регистрацию и API-ключ:
+[rawg.io/apidocs](https://rawg.io/apidocs). Добавьте в `.env`:
+
+```dotenv
+RAWG_API_KEY=ваш_ключ
+```
+
+Тогда `search_games` вернёт название, дату выхода, рейтинг, Metacritic,
+жанры, платформы и ссылку на RAWG.
+
+Если ключ не задан или RAWG вернул ошибку, автоматически используется
+**CheapShark** — полностью открытый API без ключа и регистрации. В этом случае
+бот покажет название игры и минимальную цену в магазинах (USD), а в ответе
+будет поле `warning` с объяснением источника.
+
+```python
+await mcp_client.call_tool("search_games", {"query": "The Witcher", "limit": 5})
+```
+
+Для популярных игр работают русские алиасы: «Ведьмак» → `The Witcher`,
+«Киберпанк» → `Cyberpunk 2077`, «Скайрим» → `Skyrim` и другие. Если результат
+пуст, попробуйте английское название.
+
+#### Перевод — LibreTranslate + MyMemory
+
+**LibreTranslate** — открытый движок перевода (AGPL-3.0). Публичные инстансы
+нестабильны, а `libretranslate.com` требует API-ключ, поэтому надёжнее поднять
+свой:
+
+```bash
+docker run -d --name libretranslate -p 5000:5000 libretranslate/libretranslate
+```
+
+Первый запуск скачивает языковые модели. Затем добавьте в `.env`:
+
+```dotenv
+LIBRETRANSLATE_URL=http://127.0.0.1:5000
+# LIBRETRANSLATE_API_KEY=...   # если на инстансе включены ключи
+```
+
+Если `LIBRETRANSLATE_URL` не задан или инстанс недоступен, инструмент
+автоматически использует **MyMemory** — открытый API без ключа с бесплатной
+дневной квотой. Для повышенной квоты укажите `MYMEMORY_EMAIL`.
+
+```python
+await mcp_client.call_tool("translate_text", {
+    "text": "Добро пожаловать в наш магазин",
+    "target_language": "en",
+    "source_language": "auto",
+})
+```
+
+> **Важно:** RAWG — единственный из трёх сервисов, который не работает без
+> бесплатного ключа. Для игр добавлен keyless-fallback CheapShark, поэтому
+> инструмент работает сразу после установки. CoinGecko и MyMemory ключей
+> не требуют; LibreTranslate можно запустить локально без ключа.
+
 ### Транспорт и совместимость
 
 - Протокол: **MCP Streamable HTTP** (JSON-RPC 2.0).
@@ -281,6 +384,10 @@ npx @modelcontextprotocol/inspector
 | «Добавь товар яблоки 120 фрукт» | `add_product` + подтверждение с id |
 | «Добавь товар» | бот задаёт уточняющий вопрос (нет названия/категории/цены) |
 | «Сколько будет 15% от 2400?» | `calculate("2400 * 15 / 100")` → 360 ₽ |
+| «Курс биткоина в рублях» | `get_crypto_price(["bitcoin"], "rub")` |
+| «Сколько стоят эфир и солана в долларах?» | `get_crypto_price(["eth", "sol"], "usd")` |
+| «Найди игру Ведьмак» | `search_games("Ведьмак")` |
+| «Переведи на английский: добро пожаловать» | `translate_text(...)` |
 | «Посчитай (120 + 80) * 2» | `calculate` → 400 |
 
 Команды бота:
@@ -321,6 +428,8 @@ npx @modelcontextprotocol/inspector
 - **Сервер слушает `127.0.0.1`** по умолчанию — снаружи недоступен.
 - **HTML экранируется** перед отправкой в Telegram; при ошибке разметки бот
   автоматически отправляет обычный текст.
+- **Внешние API получают только необходимые данные** (монеты, поисковый запрос
+  или текст перевода). Не отправляйте через бота секреты и пароли.
 
 ---
 
@@ -383,6 +492,38 @@ OPENAI_BASE_URL=https://ваш-прокси-или-шлюз/v1
 Поиск ищет подстроку в названии (не по категории). Попробуйте часть названия,
 например «чай» вместо «чай чёрный индийский». Полный каталог — «Покажи все товары».
 
+### CoinGecko: HTTP 429
+
+Публичный API ограничивает частоту запросов. Подождите минуту и повторите.
+Курсы кэшируются на стороне CoinGecko, поэтому обычно достаточно одного запроса.
+
+### RAWG: HTTP 401 / «Invalid API key»
+
+Проверьте `RAWG_API_KEY` в `.env`. Бесплатный ключ выдаётся на
+[rawg.io/apidocs](https://rawg.io/apidocs). Без ключа бот автоматически
+переключается на CheapShark — это нормально.
+
+### LibreTranslate недоступен
+
+Публичные инстансы LibreTranslate часто отключены. Запустите свой:
+
+```bash
+docker run -d --name libretranslate -p 5000:5000 libretranslate/libretranslate
+```
+
+и укажите в `.env`:
+
+```dotenv
+LIBRETRANSLATE_URL=http://127.0.0.1:5000
+```
+
+Без этого бот использует MyMemory (без ключа, но с дневной квотой).
+
+### MyMemory: исчерпана дневная квота
+
+Добавьте `MYMEMORY_EMAIL=you@example.com` в `.env` — бесплатная квота
+увеличивается. Либо поднимите свой LibreTranslate.
+
 ### Сбросить базу к 100 тестовым товарам
 
 Остановите сервер, удалите файлы базы и запустите его снова:
@@ -405,7 +546,9 @@ python mcp_server/server.py
 - `python-multipart` — нужен только для form-data в FastAPI, здесь не используется;
 - `mcp-spec` — такого пакета нет; официальный SDK называется **`mcp`**
   (он и указан в requirements);
-- `openai` нужен только боту; MCP-сервер сам LLM не вызывает.
+- `openai` нужен только боту; MCP-сервер сам LLM не вызывает;
+- `httpx` — HTTP-клиент для запросов к CoinGecko, RAWG, LibreTranslate,
+  MyMemory и CheapShark.
 
 Зависимости разделены по компонентам и объединены в корневом `requirements.txt`.
 
